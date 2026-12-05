@@ -5,6 +5,7 @@ import { searchProducts } from './search.js';
 const MAX_MEMBERS = 40;
 const RETENTION_DAYS = 180;
 const PBKDF2_ITER = 5000; // il piano gratuito ha poca CPU per richiesta; la difesa vera è il blocco dei tentativi
+const SEARCH_DAILY_CAP = 300;
 const MAX_FAILS = 6;
 const LOCK_MS = 5 * 60_000;
 
@@ -80,6 +81,8 @@ const SCHEMA = [
      title TEXT NOT NULL, url TEXT, image TEXT, price TEXT, site TEXT, note TEXT,
      reserved INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS wishes_member ON wishes(member_id)`,
+  // contatori durevoli (es. ricerche del giorno), a differenza dei limiti in memoria che si azzerano
+  `CREATE TABLE IF NOT EXISTS usage (k TEXT PRIMARY KEY, n INTEGER NOT NULL)`,
 ];
 // Colonne aggiunte dopo la prima versione: ALTER solo se mancano (sicuro anche con più istanze in parallelo)
 async function migrate(db) {
@@ -171,7 +174,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     if (name.length < 2) throw bad('Dai un nome al gruppo');
     const adminName = validName(body.adminName);
     const pin = validPin(body.pin);
-    // Privacy e ordine: i gruppi creati più di 180 giorni fa (con tutti i dati collegati) vengono eliminati
+    // Privacy e ordine: i gruppi creati più di 180 giorni fa (con tutti i dati collegati) vengono eliminati; i vecchi contatori pure
+    await run("DELETE FROM usage WHERE k < ?", `search:${new Date(now() - 7 * 86_400_000).toISOString().slice(0, 10)}`);
     const cutoff = now() - RETENTION_DAYS * 86_400_000;
     await run('DELETE FROM groups WHERE created_at < ?', cutoff);
     await run('DELETE FROM sessions WHERE created_at < ?', cutoff);
@@ -405,7 +409,10 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     const me = await authMember(req, g);
     if (!searchKey) throw new HttpError(503, 'Ricerca prodotti non attiva');
     rateLimit(`search:${me.id}`, 30, 600_000);
-    rateLimit('search:all', 400, 86_400_000);
+    // tetto giornaliero complessivo salvato nel database: protegge la quota della chiave anche se il sito gira su più istanze
+    const day = new Date().toISOString().slice(0, 10);
+    const used = await first(`INSERT INTO usage (k, n) VALUES (?, 1) ON CONFLICT(k) DO UPDATE SET n = n + 1 RETURNING n`, `search:${day}`);
+    if (used.n > SEARCH_DAILY_CAP) throw new HttpError(429, 'Ricerca esaurita per oggi: incolla un link o riprova domani');
     try { return { results: await searchProducts(body.q, searchKey, searchFetch) }; }
     catch (e) { throw bad(e.message); }
   });

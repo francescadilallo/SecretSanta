@@ -10,7 +10,7 @@ Gira **gratis** su Cloudflare (Workers + database D1): niente server da gestire.
 - Chi ti ha pescato vede la tua lista e può segnare "lo prendo io" (tu non lo vedi).
 - Catalogo di 160+ idee regalo filtrabile per categoria e budget.
 - Organizzatore: modifica gruppo, reimposta il PIN di chi lo dimentica (la persona vede un avviso e lo cambia), annulla il sorteggio (es. arriva qualcuno in ritardo), elimina il gruppo.
-- Privacy: i gruppi inattivi da 180 giorni vengono cancellati automaticamente.
+- Privacy: i gruppi vengono cancellati automaticamente 180 giorni dopo la creazione.
 - Installabile su iPhone: Safari → Condividi → Aggiungi a Home. L'app installata ha uno spazio dati separato da Safari: si rientra una volta con nome + PIN.
 
 ## Mettere online (gratis, ~5 minuti, una volta sola)
@@ -42,4 +42,4 @@ Richiede Node >= 22.
 ## Ricerca prodotti (facoltativa)
 Con una chiave di <https://serper.dev> la schermata "Nuovo desiderio" cerca su Google Shopping dentro l'app (foto, prezzo, negozio).
 Cloudflare → Workers & Pages → secretsanta → Settings → Variables and Secrets → aggiungi il **Secret** `SERPER_API_KEY` e ridistribuisci.
-Senza chiave la ricerca non compare e resta l'incolla-link. Limiti: 30 ricerche ogni 10 minuti per persona, 400 al giorno in totale.
+Senza chiave la ricerca non compare e resta l'incolla-link. Limiti: 30 ricerche ogni 10 minuti per persona, 300 al giorno in totale.

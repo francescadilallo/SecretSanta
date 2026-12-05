@@ -594,7 +594,7 @@ function paneGruppo(el) {
       <button class="danger block" id="delg" style="margin-top:8px">🗑 Elimina gruppo</button></div>` : ''}
 
     <p style="margin-top:24px" class="row"><button class="ghost grow" id="chpin">🔑 Cambia il mio PIN</button><button class="ghost grow" id="logout">Esci</button></p>
-    <p class="muted" style="text-align:center">Per privacy il gruppo viene cancellato dopo 6 mesi di inattività.</p>`;
+    <p class="muted" style="text-align:center">Per privacy il gruppo viene cancellato automaticamente 6 mesi dopo la creazione.</p>`;
 
   const $ = (s) => el.querySelector(s);
   $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(link); toast('Link copiato'); } catch { $('#lnk').select(); toast('Seleziona e copia il link'); } };
