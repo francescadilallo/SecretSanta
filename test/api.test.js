@@ -176,3 +176,33 @@ test('link Amazon con caratteri malformati: anteprima comunque utilizzabile', as
   assert.equal(r.status, 200);
   assert.ok(r.data.url.endsWith('/dp/B0BDHWDR12'));
 });
+
+test('organizzatore: modifica gruppo, reset PIN, cambio PIN, annulla sorteggio, elimina', async () => {
+  const c = await call('POST', '/api/groups', { name: 'Admin test', adminName: 'Anna', pin: '1234' });
+  const code = c.data.code, A = c.data.token;
+  const tk = {};
+  for (const n of ['Bruno', 'Carla']) tk[n] = (await call('POST', `/api/groups/${code}/enter`, { name: n, pin: '1111' })).data.token;
+  assert.deepEqual((await call('GET', `/api/groups/${code}/public`)).data.names, ['Anna', 'Bruno', 'Carla']);
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Nuovo', budget: '30 €' }, A)).status, 200);
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Hack' }, tk.Bruno)).status, 403);
+  const me = (await call('GET', `/api/groups/${code}/me`, null, A)).data;
+  assert.equal(me.group.name, 'Nuovo');
+  const bid = me.members.find((m) => m.name === 'Bruno').id;
+  assert.equal((await call('POST', `/api/groups/${code}/members/${bid}/reset-pin`, { pin: '5555' }, tk.Carla)).status, 403);
+  assert.equal((await call('POST', `/api/groups/${code}/members/${bid}/reset-pin`, { pin: '5555' }, A)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/me`, null, tk.Bruno)).status, 401);
+  const e = await call('POST', `/api/groups/${code}/enter`, { name: 'Bruno', pin: '5555' });
+  assert.equal(e.status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/me`, null, e.data.token)).data.me.pinReset, true);
+  assert.equal((await call('POST', `/api/groups/${code}/me/pin`, { currentPin: '0000', newPin: '7777' }, e.data.token)).status, 401);
+  assert.equal((await call('POST', `/api/groups/${code}/me/pin`, { currentPin: '5555', newPin: '7777' }, e.data.token)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/me`, null, e.data.token)).data.me.pinReset, false);
+  assert.equal((await call('POST', `/api/groups/${code}/draw`, {}, A)).status, 200);
+  assert.equal((await call('POST', `/api/groups/${code}/reset-draw`, {}, tk.Carla)).status, 403);
+  assert.equal((await call('POST', `/api/groups/${code}/reset-draw`, {}, A)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/giftee`, null, tk.Carla)).status, 400);
+  assert.equal((await call('GET', `/api/groups/${code}/me`, null, A)).data.group.drawn, false);
+  assert.equal((await call('DELETE', `/api/groups/${code}`, null, tk.Carla)).status, 403);
+  assert.equal((await call('DELETE', `/api/groups/${code}`, null, A)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/public`)).status, 404);
+});

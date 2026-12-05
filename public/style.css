@@ -204,3 +204,9 @@ h1, h2, .t, .name, .meta, .pill, .who, strong, .member .grow, .home-list .grow, 
 .banner .who { max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .banner .top { gap: 10px; }
 .pill { max-width: 100%; }
+
+/* avvisi */
+.notice { display: flex; align-items: center; gap: 10px; margin: 12px 0; padding: 12px 14px; border-radius: 14px; font-size: 14px; line-height: 1.35; border: 1px solid var(--line); background: var(--card, rgba(127,127,127,.12)); }
+.notice.warn { border-color: var(--gold); }
+.notice button { margin-left: auto; flex: none; }
+.chips .chip[data-name] { cursor: pointer; }

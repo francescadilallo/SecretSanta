@@ -2,6 +2,7 @@ import { drawNames } from './draw.js';
 import { fetchPreview } from './preview.js';
 
 const MAX_MEMBERS = 40;
+const RETENTION_DAYS = 180;
 const PBKDF2_ITER = 5000; // il piano gratuito ha poca CPU per richiesta; la difesa vera è il blocco dei tentativi
 const MAX_FAILS = 6;
 const LOCK_MS = 5 * 60_000;
@@ -55,16 +56,16 @@ function rateLimit(key, max, windowMs) {
   if (b.n > max) throw new HttpError(429, 'Troppi tentativi, riprova tra qualche minuto');
 }
 
-// ---------- schema (creato al primo uso: nessuna migrazione da lanciare) ----------
+// ---------- schema (creato e aggiornato da solo al primo uso: nessuna migrazione da lanciare) ----------
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS groups (
      id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, budget TEXT, event_date TEXT,
-     drawn INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+     drawn INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, redrawn_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS members (
      id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
      name TEXT NOT NULL COLLATE NOCASE, pin_salt TEXT NOT NULL, pin_hash TEXT NOT NULL,
      is_admin INTEGER NOT NULL DEFAULT 0, gives_to INTEGER REFERENCES members(id) ON DELETE SET NULL,
-     fail_count INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
+     fail_count INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, pin_reset INTEGER NOT NULL DEFAULT 0,
      created_at INTEGER NOT NULL, UNIQUE (group_id, name))`,
   `CREATE TABLE IF NOT EXISTS sessions (
      token_hash TEXT PRIMARY KEY, member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
@@ -79,9 +80,20 @@ const SCHEMA = [
      reserved INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS wishes_member ON wishes(member_id)`,
 ];
+// Colonne aggiunte dopo la prima versione: ALTER solo se mancano (sicuro anche con più istanze in parallelo)
+async function migrate(db) {
+  const cols = async (t) => (await db.prepare(`PRAGMA table_info(${t})`).all()).results.map((r) => r.name);
+  const add = async (table, col, ddl) => {
+    if ((await cols(table)).includes(col)) return;
+    try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`).run(); }
+    catch (e) { if (!(await cols(table)).includes(col)) throw e; }
+  };
+  await add('members', 'pin_reset', 'INTEGER NOT NULL DEFAULT 0');
+  await add('groups', 'redrawn_at', 'INTEGER');
+}
 let schemaReady = null;
 function ensureSchema(db) {
-  schemaReady ??= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { schemaReady = null; throw e; });
+  schemaReady ??= db.batch(SCHEMA.map((s) => db.prepare(s))).then(() => migrate(db)).catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
 
@@ -124,6 +136,18 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
     return newSession(r.meta.last_row_id);
   }
 
+  // Controlla il PIN di un membro con blocco temporaneo dopo troppi errori
+  async function checkPin(m, pin) {
+    if (m.locked_until > now()) throw new HttpError(429, 'Troppi tentativi sbagliati, riprova tra qualche minuto');
+    if (!safeEqual(await hashPin(pin, m.pin_salt), m.pin_hash)) {
+      const fails = m.fail_count + 1;
+      if (fails >= MAX_FAILS) await run('UPDATE members SET fail_count = 0, locked_until = ? WHERE id = ?', now() + LOCK_MS, m.id);
+      else await run('UPDATE members SET fail_count = ? WHERE id = ?', fails, m.id);
+      throw new HttpError(401, 'PIN errato. Se sei un\'altra persona con lo stesso nome, usa un nome diverso (es. "Marco R.")');
+    }
+    if (m.fail_count) await run('UPDATE members SET fail_count = 0 WHERE id = ?', m.id);
+  }
+
   const wishOut = (w) => ({ id: w.id, title: w.title, url: w.url, image: w.image, price: w.price, site: w.site, note: w.note });
   const validName = (v) => { const n = clean(v, 30); if (n.length < 2) throw bad('Inserisci un nome (almeno 2 lettere)'); return n; };
   const validPin = (v) => { const p = String(v ?? ''); if (!/^\d{4,8}$/.test(p)) throw bad('Il PIN deve avere da 4 a 8 cifre'); return p; };
@@ -146,6 +170,10 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
     if (name.length < 2) throw bad('Dai un nome al gruppo');
     const adminName = validName(body.adminName);
     const pin = validPin(body.pin);
+    // Privacy e ordine: i gruppi creati più di 180 giorni fa (con tutti i dati collegati) vengono eliminati
+    const cutoff = now() - RETENTION_DAYS * 86_400_000;
+    await run('DELETE FROM groups WHERE created_at < ?', cutoff);
+    await run('DELETE FROM sessions WHERE created_at < ?', cutoff);
     let code;
     do { code = newCode(); } while (await first('SELECT 1 FROM groups WHERE code = ?', code));
     const r = await run('INSERT INTO groups (code, name, budget, event_date, created_at) VALUES (?,?,?,?,?)',
@@ -156,8 +184,8 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
 
   route('GET', '/api/groups/:code/public', async ({ params }) => {
     const g = await getGroup(params.code);
-    const { c } = await first('SELECT COUNT(*) c FROM members WHERE group_id = ?', g.id);
-    return { name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, members: c };
+    const names = (await all('SELECT name FROM members WHERE group_id = ? ORDER BY created_at, id', g.id)).map((m) => m.name);
+    return { name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, members: names.length, names };
   });
 
   route('POST', '/api/groups/:code/enter', async ({ params, body, ip }) => {
@@ -167,14 +195,7 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
     rateLimit(`enter-ip:${ip}`, 60, 300_000);
     const m = await first('SELECT * FROM members WHERE group_id = ? AND name = ?', g.id, name);
     if (m) {
-      if (m.locked_until > now()) throw new HttpError(429, 'Troppi tentativi sbagliati, riprova tra qualche minuto');
-      if (!safeEqual(await hashPin(pin, m.pin_salt), m.pin_hash)) {
-        const fails = m.fail_count + 1;
-        if (fails >= MAX_FAILS) await run('UPDATE members SET fail_count = 0, locked_until = ? WHERE id = ?', now() + LOCK_MS, m.id);
-        else await run('UPDATE members SET fail_count = ? WHERE id = ?', fails, m.id);
-        throw new HttpError(401, 'PIN errato. Se sei un\'altra persona con lo stesso nome, usa un nome diverso (es. "Marco R.")');
-      }
-      if (m.fail_count) await run('UPDATE members SET fail_count = 0 WHERE id = ?', m.id);
+      await checkPin(m, pin);
       return { token: await newSession(m.id), name: m.name };
     }
     if (g.drawn) throw bad('Il sorteggio è già stato fatto: non puoi più unirti');
@@ -187,14 +208,78 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
     const g = await getGroup(params.code);
     const me = await authMember(req, g);
     const members = await all('SELECT id, name, is_admin FROM members WHERE group_id = ? ORDER BY created_at, id', g.id);
+    // quante idee ha scritto ciascuno (solo il numero, mai il contenuto)
+    const counts = new Map((await all(
+      'SELECT member_id, COUNT(*) c FROM wishes WHERE member_id IN (SELECT id FROM members WHERE group_id = ?) GROUP BY member_id', g.id,
+    )).map((r) => [r.member_id, r.c]));
     const out = {
-      group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn },
-      me: { id: me.id, name: me.name, isAdmin: !!me.is_admin },
-      members: members.map((m) => ({ id: m.id, name: m.name, isAdmin: !!m.is_admin })),
+      group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null },
+      me: { id: me.id, name: me.name, isAdmin: !!me.is_admin, pinReset: !!me.pin_reset },
+      members: members.map((m) => ({ id: m.id, name: m.name, isAdmin: !!m.is_admin, wishes: counts.get(m.id) || 0 })),
       hasGiftee: me.gives_to != null,
     };
     if (me.is_admin) out.exclusions = (await all('SELECT a, b FROM exclusions WHERE group_id = ?', g.id)).map((e) => [e.a, e.b]);
     return out;
+  });
+
+  route('PUT', '/api/groups/:code', async ({ req, params, body }) => {
+    const g = await getGroup(params.code);
+    requireAdmin(await authMember(req, g));
+    const name = clean(body.name, 60);
+    if (name.length < 2) throw bad('Dai un nome al gruppo');
+    await run('UPDATE groups SET name = ?, budget = ?, event_date = ? WHERE id = ?',
+      name, clean(body.budget, 30) || null, clean(body.eventDate, 10) || null, g.id);
+    return { ok: true };
+  });
+
+  route('DELETE', '/api/groups/:code', async ({ req, params }) => {
+    const g = await getGroup(params.code);
+    requireAdmin(await authMember(req, g));
+    await run('DELETE FROM groups WHERE id = ?', g.id); // elimina a cascata partecipanti, desideri, sessioni
+    return { ok: true };
+  });
+
+  // Annulla il sorteggio (es. è arrivato qualcuno in ritardo): tutti gli abbinamenti vengono cancellati
+  route('POST', '/api/groups/:code/reset-draw', async ({ req, params }) => {
+    const g = await getGroup(params.code);
+    requireAdmin(await authMember(req, g));
+    if (!g.drawn) throw bad('Il sorteggio non è ancora stato fatto');
+    await db.batch([
+      stmt('UPDATE members SET gives_to = NULL WHERE group_id = ?', g.id),
+      stmt('UPDATE wishes SET reserved = 0 WHERE member_id IN (SELECT id FROM members WHERE group_id = ?)', g.id),
+      stmt('UPDATE groups SET drawn = 0, redrawn_at = ? WHERE id = ?', now(), g.id),
+    ]);
+    return { ok: true };
+  });
+
+  // L'organizzatore può reimpostare il PIN di chi lo ha dimenticato. La persona vede un avviso finché non lo cambia.
+  route('POST', '/api/groups/:code/members/:id/reset-pin', async ({ req, params, body }) => {
+    const g = await getGroup(params.code);
+    requireAdmin(await authMember(req, g));
+    const pin = validPin(body.pin);
+    const target = await first('SELECT * FROM members WHERE id = ? AND group_id = ?', Number(params.id), g.id);
+    if (!target) throw notFound();
+    if (target.is_admin) throw bad("Il PIN dell'organizzatore si cambia dal suo profilo");
+    const salt = randHex(16);
+    await db.batch([
+      stmt('UPDATE members SET pin_salt = ?, pin_hash = ?, pin_reset = 1, fail_count = 0, locked_until = 0 WHERE id = ?', salt, await hashPin(pin, salt), target.id),
+      stmt('DELETE FROM sessions WHERE member_id = ?', target.id),
+    ]);
+    return { ok: true };
+  });
+
+  route('POST', '/api/groups/:code/me/pin', async ({ req, params, body }) => {
+    const g = await getGroup(params.code);
+    const me = await authMember(req, g);
+    await checkPin(me, validPin(body.currentPin));
+    const newPin = validPin(body.newPin);
+    const salt = randHex(16);
+    const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    await db.batch([
+      stmt('UPDATE members SET pin_salt = ?, pin_hash = ?, pin_reset = 0 WHERE id = ?', salt, await hashPin(newPin, salt), me.id),
+      stmt('DELETE FROM sessions WHERE member_id = ? AND token_hash != ?', me.id, await sha(token)), // esce dagli altri dispositivi
+    ]);
+    return { ok: true };
   });
 
   route('DELETE', '/api/groups/:code/members/:id', async ({ req, params }) => {

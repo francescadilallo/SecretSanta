@@ -187,10 +187,15 @@ async function viewGroupEntry(code) {
     <form id="enter" class="card">
       <p>${info.drawn ? 'Il sorteggio è già stato fatto: puoi solo rientrare con nome e PIN.' : 'Scrivi il tuo nome e scegli un PIN. Se sei già dentro, usa gli stessi per rientrare.'}</p>
       <label>Il tuo nome</label><input name="name" required maxlength="30" autocomplete="given-name">
+      ${info.names?.length ? `<div class="chips" style="margin-top:8px" id="names">${info.names.map((n) => `<button type="button" class="chip" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div><p class="muted">Sei già dentro? Tocca il tuo nome.</p>` : ''}
       <label>PIN (4-8 cifre)</label><input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="current-password">
       <div class="error" id="err"></div>
       <button class="block" style="margin-top:8px">Entra</button>
     </form>`;
+  document.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => {
+    document.querySelector('#enter [name=name]').value = b.dataset.name;
+    document.querySelector('#enter [name=pin]').focus();
+  });
   document.getElementById('enter').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -224,6 +229,14 @@ async function viewGroup(code) {
   render();
 }
 
+// suggerimento iPhone: aggiungi alla Home (solo su Safari, non nell'app già installata)
+function iosTip() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  let seen = false; try { seen = !!localStorage.getItem('ss_tip'); } catch { /* ok */ }
+  if (!ios || navigator.standalone || seen) return '';
+  return `<div class="notice tip">📲 Aggiungi alla Home: tocca <b>Condividi</b> → <b>Aggiungi alla schermata Home</b>. Nell'app dovrai rientrare una volta con nome e PIN.<button class="small ghost" id="tipx" aria-label="Chiudi">✕</button></div>`;
+}
+
 function render() {
   const { group, me } = ctx;
   const tabs = [['abbinamento', '🎁', 'Il tuo abbinato'], ['lista', '📝', 'La mia lista'], ['gruppo', '👥', 'Gruppo']];
@@ -238,13 +251,16 @@ function render() {
         <span class="pill">👥 ${ctx.members.length}</span>
       </div>
     </div>
+    ${me.pinReset ? `<div class="notice warn">🔑 L'organizzatore ha reimpostato il tuo PIN. Cambialo dalla scheda Gruppo.</div>` : ''}
+    ${iosTip()}
     <div id="pane"></div>
     <nav class="tabs">${tabs.map(([k, ic, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}"><span class="ic">${ic}</span>${l}</button>`).join('')}</nav>`;
+  $app.querySelector('#tipx')?.addEventListener('click', () => { try { localStorage.setItem('ss_tip', '1'); } catch { /* ok */ } $app.querySelector('.tip')?.remove(); });
   $app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => {
     tab = b.dataset.tab;
     window.scrollTo(0, 0);
-    // la scheda Gruppo mostra dati che cambiano (nuovi iscritti): ricarica sempre
-    if (tab === 'gruppo') viewGroup(ctx.code); else render();
+    // Gruppo e Abbinamento mostrano dati che cambiano (iscritti, sorteggio): ricarica sempre
+    if (tab !== 'lista') viewGroup(ctx.code); else render();
   }));
   ({ abbinamento: paneAbbinamento, lista: paneLista, gruppo: paneGruppo })[tab](document.getElementById('pane'));
 }
@@ -281,6 +297,7 @@ async function paneAbbinamento(el) {
     </div>`;
 
   el.innerHTML = `
+    ${group.redrawnAt ? `<div class="notice warn">🔄 Il sorteggio è stato rifatto: l'abbinato di prima non vale più.</div>` : ''}
     <div class="flip ${revealed ? 'open' : ''}" id="flip"><div class="flip-in" id="reveal">
       <div class="face front"><div class="tag"><b>Tocca per scoprire</b><span>a chi farai il regalo 🤫</span></div></div>
       <div class="face back"><div class="emoji">🎁</div><div>Fai il regalo a</div><div class="name">${esc(g.name)}</div><small>Tocca per nascondere</small></div>
@@ -462,15 +479,16 @@ function wishSheet(existing, done) {
     $('#err').textContent = '';
     pending = (async () => {
       try {
-        const r = await api('POST', `/api/groups/${code}/preview`, { url: raw }, code);
+        const r = await api('POST', `/api/groups/${code}/preview`, { url: raw }, code); // anche testo condiviso con il link dentro
         Object.assign(w, { url: r.url, image: r.image || '', site: r.site || '' });
         const t = $('#title'), pr = $('#price');
-        if (r.title && (!t.value || t.value === autoTitle)) { t.value = r.title; autoTitle = r.title; }
+        const nice = r.title || r.hint;
+        if (nice && (!t.value || t.value === autoTitle)) { t.value = nice; autoTitle = nice; }
         if (r.price && (!pr.value || pr.value === autoPrice)) { pr.value = r.price; autoPrice = r.price; }
         $('#url').value = r.url;
         lastUrl = r.url;
         showPv();
-        if (!r.title && !t.value) $('#err').textContent = 'Non sono riuscito a leggere il titolo: scrivilo tu qui sotto.';
+        if (!nice && !t.value) $('#err').textContent = 'Non sono riuscito a leggere il titolo: scrivilo tu qui sotto.';
       } catch (e) {
         slot(`<div class="grow muted">Anteprima non disponibile: puoi salvare lo stesso.</div>`);
         $('#err').textContent = e.message;
@@ -516,7 +534,9 @@ function paneGruppo(el) {
 
     <h2>Partecipanti (${members.length}) ${group.drawn ? '<span class="badge ok">Sorteggio fatto</span>' : ''}</h2>
     <div class="card" style="padding:4px 16px">${members.map((m) => `
-      <div class="member">${avatar(m.name)}<div class="grow"><strong>${esc(m.name)}</strong> ${m.isAdmin ? '<span class="badge">organizzatore</span>' : ''}${m.id === me.id ? ' <span class="muted">(tu)</span>' : ''}</div>
+      <div class="member">${avatar(m.name)}<div class="grow"><strong>${esc(m.name)}</strong> ${m.isAdmin ? '<span class="badge">organizzatore</span>' : ''}${m.id === me.id ? ' <span class="muted">(tu)</span>' : ''}
+        <div class="muted">${m.wishes ? `📝 ${m.wishes} ${m.wishes === 1 ? 'desiderio' : 'desideri'}` : '📝 nessun desiderio'}</div></div>
+      ${me.isAdmin && !m.isAdmin ? `<button class="small ghost" data-pin="${m.id}">PIN</button>` : ''}
       ${canEdit && !m.isAdmin ? `<button class="small danger" data-rm="${m.id}">Rimuovi</button>` : ''}</div>`).join('')}</div>
 
     ${canEdit ? `
@@ -533,7 +553,15 @@ function paneGruppo(el) {
       ${members.length < 3 ? '<p class="muted">Servono almeno 3 partecipanti.</p>' : ''}
       <div class="error" id="err"></div></div>` : ''}
 
-    <p style="margin-top:24px"><button class="ghost" id="logout">Esci da questo gruppo</button></p>`;
+    ${me.isAdmin ? `
+    <h2>Organizzatore</h2>
+    <div class="card"><div class="row"><button class="ghost grow" id="editg">✏️ Modifica gruppo</button>
+      ${group.drawn ? '<button class="ghost grow" id="undo">↩️ Annulla sorteggio</button>' : ''}</div>
+      <p class="muted">Il tasto <b>PIN</b> accanto a un nome serve se qualcuno lo dimentica: gli darai un PIN nuovo e dovrà cambiarlo.</p>
+      <button class="danger block" id="delg" style="margin-top:8px">🗑 Elimina gruppo</button></div>` : ''}
+
+    <p style="margin-top:24px" class="row"><button class="ghost grow" id="chpin">🔑 Cambia il mio PIN</button><button class="ghost grow" id="logout">Esci</button></p>
+    <p class="muted" style="text-align:center">Per privacy il gruppo viene cancellato dopo 6 mesi di inattività.</p>`;
 
   const $ = (s) => el.querySelector(s);
   $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(link); toast('Link copiato'); } catch { $('#lnk').select(); toast('Seleziona e copia il link'); } };
@@ -546,6 +574,53 @@ function paneGruppo(el) {
   el.querySelectorAll('[data-rm]').forEach((b) => b.onclick = async () => {
     if (!confirm('Rimuovere questa persona?')) return;
     try { await api('DELETE', `/api/groups/${code}/members/${b.dataset.rm}`, null, code); viewGroup(code); } catch (e) { toast(e.message); }
+  });
+  el.querySelectorAll('[data-pin]').forEach((b) => b.onclick = () => {
+    const m = members.find((x) => x.id === Number(b.dataset.pin));
+    openSheet(`<h2>Reimposta PIN di ${esc(m.name)}</h2>
+      <p class="muted">Scegli un PIN temporaneo e comunicaglielo. ${group.drawn ? 'Attenzione: con il nuovo PIN potresti entrare come ' + esc(m.name) + ' e vedere a chi fa il regalo; lui/lei vedrà un avviso e lo cambierà.' : 'Vedrà un avviso e dovrà cambiarlo.'}</p>
+      <label>Nuovo PIN (4-8 cifre)</label><input id="np" type="password" inputmode="numeric" pattern="\\d{4,8}" autocomplete="off">
+      <div class="error" id="err"></div>
+      <div class="row" style="margin-top:12px"><button class="ghost" id="cancel">Annulla</button><button class="grow" id="ok">Reimposta</button></div>`, (sh) => {
+      sh.querySelector('#cancel').onclick = closeSheet;
+      sh.querySelector('#ok').onclick = async () => {
+        try { await api('POST', `/api/groups/${code}/members/${m.id}/reset-pin`, { pin: sh.querySelector('#np').value }, code); closeSheet(); toast('PIN reimpostato ✓'); }
+        catch (e) { sh.querySelector('#err').textContent = e.message; }
+      };
+    });
+  });
+  $('#chpin').onclick = () => openSheet(`<h2>Cambia il tuo PIN</h2>
+    <label>PIN attuale</label><input id="cp" type="password" inputmode="numeric" autocomplete="current-password">
+    <label>Nuovo PIN (4-8 cifre)</label><input id="np" type="password" inputmode="numeric" autocomplete="new-password">
+    <div class="error" id="err"></div>
+    <div class="row" style="margin-top:12px"><button class="ghost" id="cancel">Annulla</button><button class="grow" id="ok">Cambia</button></div>`, (sh) => {
+    sh.querySelector('#cancel').onclick = closeSheet;
+    sh.querySelector('#ok').onclick = async () => {
+      try { await api('POST', `/api/groups/${code}/me/pin`, { currentPin: sh.querySelector('#cp').value, newPin: sh.querySelector('#np').value }, code); closeSheet(); toast('PIN cambiato ✓'); viewGroup(code); }
+      catch (e) { sh.querySelector('#err').textContent = e.message; }
+    };
+  });
+  $('#editg')?.addEventListener('click', () => openSheet(`<h2>Modifica gruppo</h2>
+    <label>Nome</label><input id="gn" maxlength="60" value="${esc(group.name)}">
+    <label>Budget</label><input id="gb" maxlength="30" value="${esc(group.budget || '')}">
+    <label>Data dello scambio</label><input id="gd" type="date" value="${esc(group.eventDate || '')}">
+    <div class="error" id="err"></div>
+    <div class="row" style="margin-top:12px"><button class="ghost" id="cancel">Annulla</button><button class="grow" id="ok">Salva</button></div>`, (sh) => {
+    sh.querySelector('#cancel').onclick = closeSheet;
+    sh.querySelector('#ok').onclick = async () => {
+      try { await api('PUT', `/api/groups/${code}`, { name: sh.querySelector('#gn').value, budget: sh.querySelector('#gb').value, eventDate: sh.querySelector('#gd').value }, code); closeSheet(); toast('Salvato ✓'); viewGroup(code); }
+      catch (e) { sh.querySelector('#err').textContent = e.message; }
+    };
+  }));
+  $('#undo')?.addEventListener('click', async () => {
+    if (!confirm('Annullare il sorteggio? Tutti gli abbinamenti spariscono e dovrai sorteggiare di nuovo. Le prenotazioni "lo prendo io" vengono azzerate.')) return;
+    if (!confirm('Sei sicuro? Tutti vedranno un avviso che il sorteggio è stato rifatto.')) return;
+    try { await api('POST', `/api/groups/${code}/reset-draw`, {}, code); revealed = false; viewGroup(code); toast('Sorteggio annullato'); } catch (e) { toast(e.message); }
+  });
+  $('#delg')?.addEventListener('click', async () => {
+    if (!confirm('Eliminare il gruppo per tutti? Non si può annullare.')) return;
+    if (prompt('Per confermare scrivi ELIMINA') !== 'ELIMINA') return;
+    try { await api('DELETE', `/api/groups/${code}`, null, code); store.remove(code); navigate('/'); toast('Gruppo eliminato'); } catch (e) { toast(e.message); }
   });
   const saveEx = async (list) => {
     try { await api('PUT', `/api/groups/${code}/exclusions`, { pairs: list }, code); ctx.exclusions = list; render(); }

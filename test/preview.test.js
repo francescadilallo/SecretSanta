@@ -77,3 +77,13 @@ test('redirect verso un indirizzo interno viene bloccato anche partendo da un ho
     assert.deepEqual(calls, ['https://shop.example/x'], 'non deve richiedere l\'indirizzo interno');
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('testo condiviso: estrae il link e un suggerimento di titolo', async () => {
+  const srv = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('<html><body>niente</body></html>'); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const u = `http://127.0.0.1:${srv.address().port}/p`;
+  const r = await fetchPreview(`Cuffie Sony WH-1000XM5 bellissime ${u}.`, { allowPrivate: true });
+  srv.close();
+  assert.equal(new URL(r.url).pathname, '/p');
+  assert.match(r.hint || '', /Cuffie Sony/);
+});

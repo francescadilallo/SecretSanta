@@ -183,6 +183,14 @@ async function fetchHtml(startUrl, allowPrivate) {
   throw new Error('Troppi reindirizzamenti');
 }
 
+// Testo che accompagna il link condiviso, se sembra un titolo (non una frase generica)
+export function cleanHint(t) {
+  const s = t.replace(/\s+/g, ' ').replace(/^[\s\-–—:|"“”«»]+|[\s\-–—:|"“”«»]+$/g, '').trim();
+  if (s.length < 4 || s.length > 150) return undefined;
+  if (/^(guarda|dai un'occhiata|ho trovato|check out|look at|visto su|condiviso)/i.test(s)) return undefined;
+  return s;
+}
+
 export function cleanUrl(raw) {
   let u = new URL(raw);
   for (const k of [...u.searchParams.keys()]) {
@@ -194,13 +202,18 @@ export function cleanUrl(raw) {
 
 /** Ricava titolo/immagine/prezzo da un link prodotto. Non lancia mai per fallimenti "normali". */
 export async function fetchPreview(rawUrl, { allowPrivate = false } = {}) {
-  let input = String(rawUrl || '').trim();
+  // Da "Condividi" le app mandano spesso testo + link ("Guarda questo prodotto: https://…"): prendi il link
+  const text = String(rawUrl || '').trim();
+  const found = text.match(/https?:\/\/[^\s<>"']+/i);
+  let input = found ? found[0].replace(/[.,;:!?)\]]+$/, '') : text;
+  const hint = found ? cleanHint(text.slice(0, found.index) + ' ' + text.slice(found.index + found[0].length)) : undefined;
   if (!/^https?:\/\//i.test(input)) input = `https://${input}`;
   let u;
   try { u = new URL(input); } catch { throw new Error('Link non valido'); }
   if (!/^https?:$/.test(u.protocol)) throw new Error('Link non valido');
 
   const result = { url: cleanUrl(u.toString()), site: u.hostname.replace(/^www\./, '') };
+  if (hint) result.hint = hint;
   let final = u.toString();
 
   try {
