@@ -38,3 +38,8 @@ Richiede Node >= 22.
   il Worker legge Open Graph / JSON-LD; per Amazon, se la pagina blocca i bot, ricostruisce titolo e immagine dall'ASIN.
   La ricerca integrata sarebbe un'estensione con la Product Advertising API.
 - Limite onesto: chi gestisce l'account Cloudflare può leggere il database (e quindi gli abbinamenti). Il segreto è contro gli altri partecipanti, non crittografico. Anche il reset PIN permetterebbe all'organizzatore di entrare come un'altra persona: per questo quella persona vede un avviso evidente.
+
+## Ricerca prodotti (facoltativa)
+Con una chiave di <https://serper.dev> la schermata "Nuovo desiderio" cerca su Google Shopping dentro l'app (foto, prezzo, negozio).
+Cloudflare → Workers & Pages → secretsanta → Settings → Variables and Secrets → aggiungi il **Secret** `SERPER_API_KEY` e ridistribuisci.
+Senza chiave la ricerca non compare e resta l'incolla-link. Limiti: 30 ricerche ogni 10 minuti per persona, 400 al giorno in totale.

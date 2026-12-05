@@ -206,3 +206,11 @@ test('organizzatore: modifica gruppo, reset PIN, cambio PIN, annulla sorteggio, 
   assert.equal((await call('DELETE', `/api/groups/${code}`, null, A)).status, 200);
   assert.equal((await call('GET', `/api/groups/${code}/public`)).status, 404);
 });
+
+test('ricerca prodotti: senza chiave configurata è spenta e non rompe nulla', async () => {
+  const c = await call('POST', '/api/groups', { name: 'Ricerca', adminName: 'Anna', pin: '1234' });
+  const me = await call('GET', `/api/groups/${c.data.code}/me`, null, c.data.token);
+  assert.equal(me.data.group.searchEnabled, false);
+  assert.equal((await call('POST', `/api/groups/${c.data.code}/search`, { q: 'cuffie' }, c.data.token)).status, 503);
+  assert.equal((await call('POST', `/api/groups/${c.data.code}/search`, { q: 'cuffie' })).status, 401);
+});

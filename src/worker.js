@@ -1,5 +1,6 @@
 import { drawNames } from './draw.js';
 import { fetchPreview } from './preview.js';
+import { searchProducts } from './search.js';
 
 const MAX_MEMBERS = 40;
 const RETENTION_DAYS = 180;
@@ -98,7 +99,7 @@ function ensureSchema(db) {
 }
 
 // ---------- logica ----------
-function makeApi(db, { allowPrivatePreview = false } = {}) {
+function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch = fetch } = {}) {
   const first = (sql, ...a) => db.prepare(sql).bind(...a).first();
   const all = async (sql, ...a) => (await db.prepare(sql).bind(...a).all()).results;
   const run = (sql, ...a) => db.prepare(sql).bind(...a).run();
@@ -213,7 +214,7 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
       'SELECT member_id, COUNT(*) c FROM wishes WHERE member_id IN (SELECT id FROM members WHERE group_id = ?) GROUP BY member_id', g.id,
     )).map((r) => [r.member_id, r.c]));
     const out = {
-      group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null },
+      group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null, searchEnabled: !!searchKey },
       me: { id: me.id, name: me.name, isAdmin: !!me.is_admin, pinReset: !!me.pin_reset },
       members: members.map((m) => ({ id: m.id, name: m.name, isAdmin: !!m.is_admin, wishes: counts.get(m.id) || 0 })),
       hasGiftee: me.gives_to != null,
@@ -399,6 +400,16 @@ function makeApi(db, { allowPrivatePreview = false } = {}) {
     }
   });
 
+  route('POST', '/api/groups/:code/search', async ({ req, params, body }) => {
+    const g = await getGroup(params.code);
+    const me = await authMember(req, g);
+    if (!searchKey) throw new HttpError(503, 'Ricerca prodotti non attiva');
+    rateLimit(`search:${me.id}`, 30, 600_000);
+    rateLimit('search:all', 400, 86_400_000);
+    try { return { results: await searchProducts(body.q, searchKey, searchFetch) }; }
+    catch (e) { throw bad(e.message); }
+  });
+
   return async function handle(request) {
     const url = new URL(request.url);
     const r = routes.find((x) => x.method === request.method && x.re.test(url.pathname));
@@ -425,7 +436,7 @@ export default {
       const { pathname } = new URL(request.url);
       if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request); // sicurezza in più: gli asset sono serviti dal runtime
       await ensureSchema(env.DB);
-      const handle = makeApi(env.DB, { allowPrivatePreview: env.ALLOW_PRIVATE_PREVIEW === '1' });
+      const handle = makeApi(env.DB, { allowPrivatePreview: env.ALLOW_PRIVATE_PREVIEW === '1', searchKey: env.SERPER_API_KEY || '' });
       return json(200, await handle(request));
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { error: e.message });

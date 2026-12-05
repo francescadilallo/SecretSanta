@@ -210,3 +210,7 @@ h1, h2, .t, .name, .meta, .pill, .who, strong, .member .grow, .home-list .grow, 
 .notice.warn { border-color: var(--gold); }
 .notice button { margin-left: auto; flex: none; }
 .chips .chip[data-name] { cursor: pointer; }
+
+.results { max-height: 260px; overflow-y: auto; margin-top: 8px; }
+.card.res { width: 100%; text-align: left; display: flex; align-items: center; gap: 12px; background: var(--card); color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
+.card.res .t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

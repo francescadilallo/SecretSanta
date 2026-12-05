@@ -441,7 +441,8 @@ function wishSheet(existing, done) {
     <h2>${existing ? 'Modifica desiderio' : 'Nuovo desiderio'}</h2>
     ${existing ? '' : `
     <label>1 · Cerca su un negozio</label>
-    <input id="q" placeholder="Cosa vorresti? es. cuffie bluetooth" enterkeyhint="search">
+    <div class="row"><input id="q" class="grow" placeholder="Cosa vorresti? es. cuffie bluetooth" enterkeyhint="search">${ctx.group.searchEnabled ? '<button type="button" class="small" id="sgo">Cerca</button>' : ''}</div>
+    <div id="sres"></div>
     <div class="chips" style="margin-top:8px">${SHOPS.map(([n], i) => `<button type="button" class="chip" data-shop="${i}">${n} ↗</button>`).join('')}</div>
     <p class="muted">Trova il prodotto, poi copia il link (Condividi → Copia) e torna qui.</p>`}
     <label>${existing ? 'Link del prodotto' : '2 · Incolla il link'}</label>
@@ -463,6 +464,36 @@ function wishSheet(existing, done) {
       <div class="grow"><div class="t" style="font-weight:600">${esc($('#title').value || w.title || 'Prodotto')}</div><div class="muted">${esc(w.site || '')}</div></div>`);
   };
   showPv();
+  // ricerca prodotti integrata (attiva solo se sul server c'è la chiave)
+  const sres = $('#sres');
+  let results = [];
+  const doSearch = async () => {
+    const q = $('#q').value.trim();
+    if (q.length < 2) return;
+    sres.innerHTML = `<p class="muted"><span class="spinner"></span> Cerco…</p>`;
+    try {
+      results = (await api('POST', `/api/groups/${code}/search`, { q }, code)).results;
+      sres.innerHTML = results.length ? `<div class="results">${results.map((r, i) => `
+        <button type="button" class="card idea res" data-res="${i}">
+          <div class="thumb">${r.image ? `<img src="${esc(r.image)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : '🎁'}</div>
+          <div class="grow"><div class="t">${esc(r.title)}</div><div class="meta">${esc(r.site)}${r.price ? ' · ' + esc(r.price) : ''}</div></div></button>`).join('')}</div>`
+        : `<p class="muted">Nessun risultato: prova altre parole.</p>`;
+    } catch (e) { sres.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  };
+  $('#sgo')?.addEventListener('click', doSearch);
+  $('#q')?.addEventListener('keydown', (e) => { if (e.key === 'Enter' && ctx.group.searchEnabled) { e.preventDefault(); doSearch(); } });
+  sres.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-res]');
+    if (!b) return;
+    const r = results[Number(b.dataset.res)];
+    Object.assign(w, { url: r.url, image: r.image, site: r.site });
+    $('#url').value = r.url; lastUrl = r.url;
+    $('#title').value = r.title; autoTitle = r.title;
+    $('#price').value = r.price; autoPrice = r.price;
+    sres.innerHTML = '';
+    showPv();
+    $('#note').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
   sheet.querySelectorAll('[data-shop]').forEach((b) => b.onclick = () => {
     const q = encodeURIComponent($('#q').value.trim() || '');
     window.open(SHOPS[b.dataset.shop][1](q), '_blank', 'noopener');
