@@ -639,6 +639,15 @@ function paneGruppo(el) {
   });
 }
 
+// quando riapri l'app dopo un po', aggiorna i dati (es. sorteggio fatto nel frattempo)
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (!ctx || !location.pathname.startsWith('/g/') || Date.now() - hiddenAt < 30_000) return;
+  if (document.querySelector('.sheet-bg') || tab === 'lista') return;
+  viewGroup(ctx.code);
+});
+
 initSnow();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 route();
