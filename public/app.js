@@ -440,12 +440,14 @@ function wishSheet(existing, done) {
   const sheet = openSheet(`
     <h2>${existing ? 'Modifica desiderio' : 'Nuovo desiderio'}</h2>
     ${existing ? '' : `
-    <label>1 · Cerca su un negozio</label>
+    <label>${ctx.group.searchEnabled ? 'Cerca il regalo' : '1 · Cerca su un negozio'}</label>
     <div class="row"><input id="q" class="grow" placeholder="Cosa vorresti? es. cuffie bluetooth" enterkeyhint="search">${ctx.group.searchEnabled ? '<button type="button" class="small" id="sgo">Cerca</button>' : ''}</div>
     <div id="sres"></div>
+    ${ctx.group.searchEnabled ? '<details class="more"><summary>Preferisci cercare su un negozio?</summary>' : ''}
     <div class="chips" style="margin-top:8px">${SHOPS.map(([n], i) => `<button type="button" class="chip" data-shop="${i}">${n} ↗</button>`).join('')}</div>
-    <p class="muted">Trova il prodotto, poi copia il link (Condividi → Copia) e torna qui.</p>`}
-    <label>${existing ? 'Link del prodotto' : '2 · Incolla il link'}</label>
+    <p class="muted">Trova il prodotto, poi copia il link (Condividi → Copia) e torna qui.</p>
+    ${ctx.group.searchEnabled ? '</details>' : ''}`}
+    <label>${existing ? 'Link del prodotto' : ctx.group.searchEnabled ? 'Oppure incolla un link' : '2 · Incolla il link'}</label>
     <div class="row"><input id="url" class="grow" inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://…" value="${esc(w.url || '')}"><button type="button" class="small ghost" id="paste">Incolla</button></div>
     <div id="pv"></div>
     <label>Titolo</label><input id="title" maxlength="200" value="${esc(w.title)}" placeholder="Nome del regalo">
