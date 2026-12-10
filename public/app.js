@@ -374,12 +374,12 @@ function ideasSheet(haveTitles, done) {
   const added = new Set(haveTitles.map(norm));
   let count = 0;
   const sheet = openSheet(`
-    <h2>💡 Idee regalo</h2>
-    <p class="muted">Tocca ＋ per aggiungere un'idea alla tua lista. Chi ti pesca la cercherà nel negozio che preferisce.</p>
     <div class="sticky-top">
+      <div class="sheet-head"><button type="button" class="back-btn" id="iback">‹ Indietro</button><h2>💡 Idee regalo</h2></div>
       <input id="iq" type="search" placeholder="Cerca: tè, cuffie, puzzle…" enterkeyhint="search" autocomplete="off">
       <div class="chips scroll" id="icats"></div>
     </div>
+    <p class="muted">Tocca ＋ per aggiungere un'idea alla tua lista. Chi ti pesca la cercherà nel negozio che preferisce.</p>
     <div id="ilist"></div>
     <div class="sticky-bot"><button class="block" id="idone">Fatto</button></div>`);
   const $ = (q) => sheet.querySelector(q);
@@ -423,7 +423,7 @@ function ideasSheet(haveTitles, done) {
       toast(`Aggiunto: ${idea.title}`);
     } catch (err) { btn.disabled = false; toast(err.message); }
   });
-  $('#idone').onclick = () => { closeSheet(); if (count) done(); };
+  $('#idone').onclick = $('#iback').onclick = () => { closeSheet(); if (count) done(); };
 }
 
 const SHOPS = [
