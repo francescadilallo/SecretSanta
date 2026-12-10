@@ -214,3 +214,30 @@ test('ricerca prodotti: senza chiave configurata è spenta e non rompe nulla', a
   assert.equal((await call('POST', `/api/groups/${c.data.code}/search`, { q: 'cuffie' }, c.data.token)).status, 503);
   assert.equal((await call('POST', `/api/groups/${c.data.code}/search`, { q: 'cuffie' })).status, 401);
 });
+
+test('limite desideri: predefinito 5, configurabile dall\'organizzatore, i già scritti restano', async () => {
+  const c = await call('POST', '/api/groups', { name: 'Limite', adminName: 'Anna', pin: '1234' });
+  const code = c.data.code, A = c.data.token;
+  const me = (await call('GET', `/api/groups/${code}/me`, null, A)).data;
+  assert.equal(me.group.wishLimit, 5);
+  for (let i = 1; i <= 5; i++) assert.equal((await call('POST', `/api/groups/${code}/wishes`, { title: `Regalo ${i}` }, A)).status, 200);
+  const sesto = await call('POST', `/api/groups/${code}/wishes`, { title: 'Sesto' }, A);
+  assert.equal(sesto.status, 400);
+  assert.match(sesto.data.error, /limite di 5/);
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Limite', wishLimit: 0 }, A)).status, 400);
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Limite', wishLimit: 51 }, A)).status, 400);
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Limite', wishLimit: 7 }, A)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/me`, null, A)).data.group.wishLimit, 7);
+  assert.equal((await call('POST', `/api/groups/${code}/wishes`, { title: 'Sesto' }, A)).status, 200);
+  // abbassando il limite i desideri esistenti restano
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Limite', wishLimit: 2 }, A)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/wishes`, null, A)).data.length, 6);
+  assert.equal((await call('POST', `/api/groups/${code}/wishes`, { title: 'Altro' }, A)).status, 400);
+  // modifica senza specificare il limite: non cambia
+  assert.equal((await call('PUT', `/api/groups/${code}`, { name: 'Limite 2' }, A)).status, 200);
+  assert.equal((await call('GET', `/api/groups/${code}/me`, null, A)).data.group.wishLimit, 2);
+  // limite scelto alla creazione
+  const d = await call('POST', '/api/groups', { name: 'Tre', adminName: 'Anna', pin: '1234', wishLimit: 3 });
+  assert.equal((await call('GET', `/api/groups/${d.data.code}/me`, null, d.data.token)).data.group.wishLimit, 3);
+  assert.equal((await call('POST', '/api/groups', { name: 'Zero', adminName: 'Anna', pin: '1234', wishLimit: 99 })).status, 400);
+});

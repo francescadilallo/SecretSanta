@@ -153,6 +153,8 @@ function viewHome() {
       <label>Budget (facoltativo)</label><input name="budget" placeholder="es. 20 €" maxlength="30">
       <label>Data dello scambio (facoltativa)</label><input name="eventDate" type="date" aria-label="Data dello scambio">
       <p class="muted">Tocca il campo per scegliere il giorno.</p>
+      <label>Desideri per persona</label><input name="wishLimit" type="number" inputmode="numeric" min="1" max="50" value="5" required>
+      <p class="muted">Quanti regali può scrivere ognuno (puoi cambiarlo dopo).</p>
       <label>Il tuo nome</label><input name="adminName" placeholder="Francesca" required maxlength="30" autocomplete="given-name">
       <label>Scegli un PIN (4-8 cifre)</label><input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required placeholder="••••" autocomplete="new-password">
       <p class="muted">Il PIN serve per rientrare da un altro dispositivo.</p>
@@ -162,6 +164,7 @@ function viewHome() {
   document.getElementById('create').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
+    f.wishLimit = Number(f.wishLimit) || 5;
     const btn = e.target.querySelector('button'); btn.disabled = true;
     try {
       const r = await api('POST', '/api/groups', f);
@@ -359,10 +362,12 @@ async function paneLista(el) {
     try { wishes = cache.wishes[code] = await api('GET', `/api/groups/${code}/wishes`, null, code); if (el.isConnected) show(); }
     catch (e) { toast(e.message); }
   };
+  const limit = ctx.group.wishLimit || 5;
   function show() {
+    const full = wishes.length >= limit;
     el.innerHTML = `
-      <div class="row"><button class="grow" id="add">＋ Aggiungi desiderio</button><button class="ghost" id="ideas">💡 Idee</button></div>
-      <p class="muted" style="margin-top:10px">Solo chi ti pescherà vedrà questa lista. Tu non vedrai mai se qualcuno ha già preso qualcosa.</p>
+      <div class="row"><button class="grow" id="add" ${full ? 'disabled' : ''}>＋ Aggiungi desiderio</button><button class="ghost" id="ideas" ${full ? 'disabled' : ''}>💡 Idee</button></div>
+      <p class="muted" style="margin-top:10px"><b>${wishes.length} di ${limit} desideri</b>${full ? ' · hai raggiunto il limite: elimina un desiderio per aggiungerne un altro.' : ''}<br>Solo chi ti pescherà vedrà questa lista. Tu non vedrai mai se qualcuno ha già preso qualcosa.</p>
       ${wishes.length ? wishes.map((w) => `
         <div class="card wish">
           ${thumb(w)}
@@ -376,8 +381,8 @@ async function paneLista(el) {
             </div></div>
         </div>`).join('') : `<div class="empty"><span class="emoji">📝</span>Nessun desiderio ancora.<br>Incolla un link da qualsiasi negozio oppure sfoglia le idee regalo.<p><button class="green" id="ideas2">💡 Sfoglia le idee</button></p></div>`}`;
     el.querySelector('#add').onclick = () => wishSheet(null, reload);
-    el.querySelector('#ideas').onclick = () => ideasSheet(wishes.map((w) => w.title), reload);
-    el.querySelector('#ideas2')?.addEventListener('click', () => ideasSheet([], reload));
+    el.querySelector('#ideas').onclick = () => ideasSheet(wishes.map((w) => w.title), reload, limit);
+    el.querySelector('#ideas2')?.addEventListener('click', () => ideasSheet([], reload, limit));
     el.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => wishSheet(wishes.find((w) => w.id === Number(b.dataset.edit)), reload));
     el.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
       if (!confirm('Eliminare questo desiderio?')) return;
@@ -408,24 +413,26 @@ const budgetNum = (b) => { const m = String(b || '').match(/(\d+(?:[.,]\d+)?)/);
 const shopLink = (q) => `https://www.google.com/search?tbm=shop&hl=it&q=${encodeURIComponent(q)}`;
 const priceLabel = (i) => `${i.min}–${i.max} €`;
 
-function ideasSheet(haveTitles, done) {
+function ideasSheet(haveTitles, done, limit = 50) {
   const { code, group } = ctx;
   const budget = budgetNum(group.budget);
   const st = { q: '', cat: 'all', inBudget: budget != null };
   const added = new Set(haveTitles.map(norm));
   let count = 0;
+  const room = () => limit - haveTitles.length - count;
   const sheet = openSheet(`
     <div class="sticky-top">
       <div class="sheet-head"><button type="button" class="back-btn" id="iback">‹ Indietro</button><h2>💡 Idee regalo</h2></div>
       <input id="iq" type="search" placeholder="Cerca: tè, cuffie, puzzle…" enterkeyhint="search" autocomplete="off">
       <div class="chips scroll" id="icats"></div>
     </div>
-    <p class="muted">Tocca ＋ per aggiungere un'idea alla tua lista. Chi ti pesca la cercherà nel negozio che preferisce.</p>
+    <p class="muted" id="irem"></p>
     <div id="ilist"></div>
     <div class="sticky-bot"><button class="block" id="idone">Fatto</button></div>`);
   const $ = (q) => sheet.querySelector(q);
 
   const paint = () => {
+    $('#irem').textContent = limit < 50 ? `Tocca ＋ per aggiungere un'idea. Te ne restano ${Math.max(room(), 0)} su ${limit}.` : `Tocca ＋ per aggiungere un'idea alla tua lista.`;
     $('#icats').innerHTML =
       (budget != null ? `<button type="button" class="chip ${st.inBudget ? 'on' : ''}" data-budget>💶 Nel budget (≤ ${budget} €)</button>` : '') +
       `<button type="button" class="chip ${st.cat === 'all' ? 'on' : ''}" data-cat="all">Tutte</button>` +
@@ -453,6 +460,7 @@ function ideasSheet(haveTitles, done) {
     }
     const btn = e.target.closest('[data-idea]');
     if (!btn || btn.classList.contains('done')) return;
+    if (room() <= 0) return toast(`Hai raggiunto il limite di ${limit} desideri`);
     const idea = IDEAS[Number(btn.dataset.idea)];
     btn.disabled = true;
     try {
@@ -461,6 +469,7 @@ function ideasSheet(haveTitles, done) {
       }, code);
       added.add(norm(idea.title)); count++;
       btn.classList.add('done'); btn.textContent = '✓'; btn.disabled = false;
+      $('#irem').textContent = `Tocca ＋ per aggiungere un'idea. Te ne restano ${Math.max(room(), 0)} su ${limit}.`;
       toast(`Aggiunto: ${idea.title}`);
     } catch (err) { btn.disabled = false; toast(err.message); }
   });
@@ -678,11 +687,13 @@ function paneGruppo(el) {
     <label>Nome</label><input id="gn" maxlength="60" value="${esc(group.name)}">
     <label>Budget</label><input id="gb" maxlength="30" value="${esc(group.budget || '')}">
     <label>Data dello scambio</label><input id="gd" type="date" value="${esc(group.eventDate || '')}">
+    <label>Desideri per persona (1-50)</label><input id="gl" type="number" inputmode="numeric" min="1" max="50" value="${group.wishLimit || 5}">
+    <p class="muted">Se lo abbassi, i desideri già scritti restano: nessuno può aggiungerne finché non scende sotto il limite.</p>
     <div class="error" id="err"></div>
     <div class="row" style="margin-top:12px"><button class="ghost" id="cancel">Annulla</button><button class="grow" id="ok">Salva</button></div>`, (sh) => {
     sh.querySelector('#cancel').onclick = closeSheet;
     sh.querySelector('#ok').onclick = async () => {
-      try { await api('PUT', `/api/groups/${code}`, { name: sh.querySelector('#gn').value, budget: sh.querySelector('#gb').value, eventDate: sh.querySelector('#gd').value }, code); closeSheet(); toast('Salvato ✓'); viewGroup(code); }
+      try { await api('PUT', `/api/groups/${code}`, { name: sh.querySelector('#gn').value, budget: sh.querySelector('#gb').value, eventDate: sh.querySelector('#gd').value, wishLimit: Number(sh.querySelector('#gl').value) }, code); closeSheet(); toast('Salvato ✓'); viewGroup(code); }
       catch (e) { sh.querySelector('#err').textContent = e.message; }
     };
   }));

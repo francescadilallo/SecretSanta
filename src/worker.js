@@ -3,6 +3,8 @@ import { fetchPreview } from './preview.js';
 import { searchProducts } from './search.js';
 
 const MAX_MEMBERS = 40;
+const DEFAULT_WISH_LIMIT = 5;
+const MAX_WISH_LIMIT = 50;
 const RETENTION_DAYS = 180;
 const PBKDF2_ITER = 5000; // il piano gratuito ha poca CPU per richiesta; la difesa vera è il blocco dei tentativi
 const SEARCH_DAILY_CAP = 300;
@@ -94,6 +96,7 @@ async function migrate(db) {
   };
   await add('members', 'pin_reset', 'INTEGER NOT NULL DEFAULT 0');
   await add('groups', 'redrawn_at', 'INTEGER');
+  await add('groups', 'wish_limit', `INTEGER NOT NULL DEFAULT ${DEFAULT_WISH_LIMIT}`);
 }
 let schemaReady = null;
 function ensureSchema(db) {
@@ -164,6 +167,12 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
 
   const wishOut = (w) => ({ id: w.id, title: w.title, url: w.url, image: w.image, price: w.price, site: w.site, note: w.note });
   const validName = (v) => { const n = clean(v, 30); if (n.length < 2) throw bad('Inserisci un nome (almeno 2 lettere)'); return n; };
+  const validLimit = (v) => {
+    if (v === undefined || v === null || v === '') return DEFAULT_WISH_LIMIT;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_WISH_LIMIT) throw bad(`Il limite desideri va da 1 a ${MAX_WISH_LIMIT}`);
+    return n;
+  };
   const validPin = (v) => { const p = String(v ?? ''); if (!/^\d{4,8}$/.test(p)) throw bad('Il PIN deve avere da 4 a 8 cifre'); return p; };
   const wishFields = (body) => {
     const title = clean(body.title, 200);
@@ -184,6 +193,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     if (name.length < 2) throw bad('Dai un nome al gruppo');
     const adminName = validName(body.adminName);
     const pin = validPin(body.pin);
+    const wishLimit = validLimit(body.wishLimit);
     // Privacy e ordine: i gruppi creati più di 180 giorni fa (con tutti i dati collegati) vengono eliminati; i vecchi contatori pure
     await run("DELETE FROM usage WHERE k < ?", `search:${new Date(now() - 7 * 86_400_000).toISOString().slice(0, 10)}`);
     const cutoff = now() - RETENTION_DAYS * 86_400_000;
@@ -191,8 +201,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     await run('DELETE FROM sessions WHERE created_at < ?', cutoff);
     let code;
     do { code = newCode(); } while (await first('SELECT 1 FROM groups WHERE code = ?', code));
-    const r = await run('INSERT INTO groups (code, name, budget, event_date, created_at) VALUES (?,?,?,?,?)',
-      code, name, clean(body.budget, 30) || null, clean(body.eventDate, 10) || null, now());
+    const r = await run('INSERT INTO groups (code, name, budget, event_date, wish_limit, created_at) VALUES (?,?,?,?,?,?)',
+      code, name, clean(body.budget, 30) || null, clean(body.eventDate, 10) || null, wishLimit, now());
     const token = await createMember(r.meta.last_row_id, adminName, pin, true);
     return { code, token };
   });
@@ -229,7 +239,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     ]);
     const counts = new Map(cr.map((r) => [r.member_id, r.c]));
     const out = {
-      group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null, searchEnabled: !!searchKey },
+      group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null, wishLimit: g.wish_limit ?? DEFAULT_WISH_LIMIT, searchEnabled: !!searchKey },
       me: { id: me.id, name: me.name, isAdmin: !!me.is_admin, pinReset: !!me.pin_reset },
       members: members.map((m) => ({ id: m.id, name: m.name, isAdmin: !!m.is_admin, wishes: counts.get(m.id) || 0 })),
       hasGiftee: me.gives_to != null,
@@ -243,8 +253,9 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     requireAdmin(admin);
     const name = clean(body.name, 60);
     if (name.length < 2) throw bad('Dai un nome al gruppo');
-    await run('UPDATE groups SET name = ?, budget = ?, event_date = ? WHERE id = ?',
-      name, clean(body.budget, 30) || null, clean(body.eventDate, 10) || null, g.id);
+    const wishLimit = body.wishLimit === undefined ? g.wish_limit : validLimit(body.wishLimit);
+    await run('UPDATE groups SET name = ?, budget = ?, event_date = ?, wish_limit = ? WHERE id = ?',
+      name, clean(body.budget, 30) || null, clean(body.eventDate, 10) || null, wishLimit, g.id);
     return { ok: true };
   });
 
@@ -375,7 +386,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   route('POST', '/api/groups/:code/wishes', async ({ req, params, body }) => {
     const { g, me } = await authed(req, params.code);
     const { c } = await first('SELECT COUNT(*) c FROM wishes WHERE member_id = ?', me.id);
-    if (c >= 50) throw bad('Hai già 50 desideri, bastano!');
+    const limit = g.wish_limit ?? DEFAULT_WISH_LIMIT;
+    if (c >= limit) throw bad(`Hai raggiunto il limite di ${limit} desideri: eliminane uno per aggiungerne un altro.`);
     const w = wishFields(body);
     const r = await run(
       'INSERT INTO wishes (member_id, title, url, image, price, site, note, created_at) VALUES (?,?,?,?,?,?,?,?)',

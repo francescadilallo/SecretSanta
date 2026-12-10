@@ -6,7 +6,7 @@ Gira **gratis** su Cloudflare (Workers + database D1): niente server da gestire.
 ## Funzioni
 - Gruppo con link d'invito; ogni persona entra con nome + PIN (nessun account).
 - Sorteggio fatto dal server: **nessuno vede gli abbinamenti, nemmeno l'organizzatore**. Nessuno pesca chi lo ha pescato, con esclusioni (es. coppie).
-- Lista desideri: incolli il link di un prodotto (Amazon o qualsiasi negozio) e l'app legge titolo, immagine e prezzo. Scorciatoie di ricerca su Amazon, Google Shopping, eBay, Zalando, IBS.
+- Lista desideri (limite per persona, predefinito 5, configurabile dall'organizzatore da 1 a 50): incolli il link di un prodotto (Amazon o qualsiasi negozio) e l'app legge titolo, immagine e prezzo. Scorciatoie di ricerca su Amazon, Google Shopping, eBay, Zalando, IBS.
 - Chi ti ha pescato vede la tua lista e può segnare "lo prendo io" (tu non lo vedi).
 - Catalogo di 160+ idee regalo filtrabile per categoria e budget.
 - Organizzatore: modifica gruppo, reimposta il PIN di chi lo dimentica (la persona vede un avviso e lo cambia), annulla il sorteggio (es. arriva qualcuno in ritardo), elimina il gruppo.
