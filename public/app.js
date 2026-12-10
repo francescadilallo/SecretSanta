@@ -534,7 +534,7 @@ function wishSheet(existing, done) {
   };
   $('#sgo')?.addEventListener('click', doSearch);
   $('#q')?.addEventListener('keydown', (e) => { if (e.key === 'Enter' && ctx.group.searchEnabled) { e.preventDefault(); doSearch(); } });
-  sres.addEventListener('click', (e) => {
+  sres?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-res]');
     if (!b) return;
     const r = results[Number(b.dataset.res)];
