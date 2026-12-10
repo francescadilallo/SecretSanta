@@ -219,3 +219,11 @@ details.more summary { color: var(--muted); font-size: 14px; cursor: pointer; pa
 .sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .sheet-head h2 { margin: 0; font-size: 20px; }
 .back-btn { background: var(--bg); color: var(--ink); border: 1px solid var(--line); box-shadow: none; padding: 8px 12px; font-size: 15px; font-weight: 700; border-radius: 12px; flex: none; }
+
+/* Safari iOS: gli elementi interni di una faccia possono restare visibili "da dietro".
+   Oltre a backface-visibility, la faccia non visibile viene nascosta a metà animazione. */
+.face > *, .face::before, .face::after { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.face.back { visibility: hidden; transition: visibility 0s .4s; }
+.flip.open .face.back { visibility: visible; transition: visibility 0s .4s; }
+.flip.open .face.front { visibility: hidden; transition: visibility 0s .4s; }
+@media (prefers-reduced-motion: reduce) { .flip-in { transition: none; } .face.back, .flip.open .face.back, .flip.open .face.front { transition-delay: 0s; } }
