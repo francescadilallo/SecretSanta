@@ -114,14 +114,21 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
     return g;
   };
 
-  async function authMember(req, group) {
+  // Gruppo e sessione in un'unica richiesta al database (una andata e ritorno invece di due)
+  async function authed(req, code) {
+    const c = String(code).toUpperCase();
     const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const [gr, mr] = await db.batch([
+      stmt('SELECT * FROM groups WHERE code = ?', c),
+      stmt(`SELECT m.* FROM sessions s JOIN members m ON m.id = s.member_id JOIN groups g ON g.id = m.group_id
+            WHERE s.token_hash = ? AND g.code = ?`, token ? await sha(token) : '-', c),
+    ]);
+    const g = gr.results[0];
+    if (!g) throw notFound('Gruppo non trovato');
     if (!token) throw new HttpError(401, 'Accesso richiesto');
-    const m = await first(
-      `SELECT m.* FROM sessions s JOIN members m ON m.id = s.member_id WHERE s.token_hash = ? AND m.group_id = ?`,
-      await sha(token), group.id);
-    if (!m) throw new HttpError(401, 'Sessione non valida');
-    return m;
+    const me = mr.results[0];
+    if (!me) throw new HttpError(401, 'Sessione non valida');
+    return { g, me };
   }
   const requireAdmin = (m) => { if (!m.is_admin) throw forbidden("Solo l'organizzatore può farlo"); };
 
@@ -210,26 +217,28 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('GET', '/api/groups/:code/me', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
-    const members = await all('SELECT id, name, is_admin FROM members WHERE group_id = ? ORDER BY created_at, id', g.id);
-    // quante idee ha scritto ciascuno (solo il numero, mai il contenuto)
-    const counts = new Map((await all(
-      'SELECT member_id, COUNT(*) c FROM wishes WHERE member_id IN (SELECT id FROM members WHERE group_id = ?) GROUP BY member_id', g.id,
-    )).map((r) => [r.member_id, r.c]));
+    const { g, me } = await authed(req, params.code);
+    const [mr, cr, er] = await db.batch([
+      stmt('SELECT id, name, is_admin FROM members WHERE group_id = ? ORDER BY created_at, id', g.id),
+      // quante idee ha scritto ciascuno (solo il numero, mai il contenuto)
+      stmt('SELECT member_id, COUNT(*) c FROM wishes WHERE member_id IN (SELECT id FROM members WHERE group_id = ?) GROUP BY member_id', g.id),
+      stmt('SELECT a, b FROM exclusions WHERE group_id = ?', g.id),
+    ]);
+    const members = mr.results;
+    const counts = new Map(cr.results.map((r) => [r.member_id, r.c]));
     const out = {
       group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null, searchEnabled: !!searchKey },
       me: { id: me.id, name: me.name, isAdmin: !!me.is_admin, pinReset: !!me.pin_reset },
       members: members.map((m) => ({ id: m.id, name: m.name, isAdmin: !!m.is_admin, wishes: counts.get(m.id) || 0 })),
       hasGiftee: me.gives_to != null,
     };
-    if (me.is_admin) out.exclusions = (await all('SELECT a, b FROM exclusions WHERE group_id = ?', g.id)).map((e) => [e.a, e.b]);
+    if (me.is_admin) out.exclusions = er.results.map((e) => [e.a, e.b]);
     return out;
   });
 
   route('PUT', '/api/groups/:code', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     const name = clean(body.name, 60);
     if (name.length < 2) throw bad('Dai un nome al gruppo');
     await run('UPDATE groups SET name = ?, budget = ?, event_date = ? WHERE id = ?',
@@ -238,16 +247,16 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('DELETE', '/api/groups/:code', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     await run('DELETE FROM groups WHERE id = ?', g.id); // elimina a cascata partecipanti, desideri, sessioni
     return { ok: true };
   });
 
   // Annulla il sorteggio (es. è arrivato qualcuno in ritardo): tutti gli abbinamenti vengono cancellati
   route('POST', '/api/groups/:code/reset-draw', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     if (!g.drawn) throw bad('Il sorteggio non è ancora stato fatto');
     await db.batch([
       stmt('UPDATE members SET gives_to = NULL WHERE group_id = ?', g.id),
@@ -259,8 +268,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
 
   // L'organizzatore può reimpostare il PIN di chi lo ha dimenticato. La persona vede un avviso finché non lo cambia.
   route('POST', '/api/groups/:code/members/:id/reset-pin', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     const pin = validPin(body.pin);
     const target = await first('SELECT * FROM members WHERE id = ? AND group_id = ?', Number(params.id), g.id);
     if (!target) throw notFound();
@@ -274,8 +283,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('POST', '/api/groups/:code/me/pin', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     await checkPin(me, validPin(body.currentPin));
     const newPin = validPin(body.newPin);
     const salt = randHex(16);
@@ -288,8 +296,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('DELETE', '/api/groups/:code/members/:id', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     if (g.drawn) throw bad('Sorteggio già fatto');
     const target = await first('SELECT * FROM members WHERE id = ? AND group_id = ?', Number(params.id), g.id);
     if (!target) throw notFound();
@@ -299,8 +307,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('PUT', '/api/groups/:code/exclusions', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     if (g.drawn) throw bad('Sorteggio già fatto');
     const ids = new Set((await all('SELECT id FROM members WHERE group_id = ?', g.id)).map((m) => m.id));
     const pairs = Array.isArray(body.pairs) ? body.pairs : [];
@@ -315,8 +323,8 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('POST', '/api/groups/:code/draw', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    requireAdmin(await authMember(req, g));
+    const { g, me: admin } = await authed(req, params.code);
+    requireAdmin(admin);
     if (g.drawn) throw bad('Sorteggio già fatto');
     const ids = (await all('SELECT id FROM members WHERE group_id = ?', g.id)).map((m) => m.id);
     if (ids.length < 3) throw bad('Servono almeno 3 partecipanti');
@@ -337,8 +345,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('GET', '/api/groups/:code/giftee', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     if (!g.drawn || me.gives_to == null) throw bad('Il sorteggio non è ancora stato fatto');
     const giftee = await first('SELECT id, name FROM members WHERE id = ?', me.gives_to);
     const wishes = (await all('SELECT * FROM wishes WHERE member_id = ? ORDER BY created_at, id', giftee.id))
@@ -347,8 +354,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('POST', '/api/groups/:code/wishes/:id/reserve', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     const w = await first('SELECT * FROM wishes WHERE id = ?', Number(params.id));
     if (!w || w.member_id !== me.gives_to) throw forbidden();
     await run('UPDATE wishes SET reserved = ? WHERE id = ?', w.reserved ? 0 : 1, w.id);
@@ -356,15 +362,13 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('GET', '/api/groups/:code/wishes', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     // il proprietario non vede mai lo stato "già preso"
     return (await all('SELECT * FROM wishes WHERE member_id = ? ORDER BY created_at, id', me.id)).map(wishOut);
   });
 
   route('POST', '/api/groups/:code/wishes', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     const { c } = await first('SELECT COUNT(*) c FROM wishes WHERE member_id = ?', me.id);
     if (c >= 50) throw bad('Hai già 50 desideri, bastano!');
     const w = wishFields(body);
@@ -375,8 +379,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('PUT', '/api/groups/:code/wishes/:id', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     const w = await first('SELECT * FROM wishes WHERE id = ? AND member_id = ?', Number(params.id), me.id);
     if (!w) throw notFound();
     const f = wishFields(body);
@@ -386,16 +389,14 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('DELETE', '/api/groups/:code/wishes/:id', async ({ req, params }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     const r = await run('DELETE FROM wishes WHERE id = ? AND member_id = ?', Number(params.id), me.id);
     if (!r.meta.changes) throw notFound();
     return { ok: true };
   });
 
   route('POST', '/api/groups/:code/preview', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     rateLimit(`preview:${me.id}`, 40, 300_000);
     try {
       return await fetchPreview(body.url, { allowPrivate: allowPrivatePreview });
@@ -405,8 +406,7 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('POST', '/api/groups/:code/search', async ({ req, params, body }) => {
-    const g = await getGroup(params.code);
-    const me = await authMember(req, g);
+    const { g, me } = await authed(req, params.code);
     if (!searchKey) throw new HttpError(503, 'Ricerca prodotti non attiva');
     rateLimit(`search:${me.id}`, 30, 600_000);
     // tetto giornaliero complessivo salvato nel database: protegge la quota della chiave anche se il sito gira su più istanze

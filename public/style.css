@@ -227,3 +227,8 @@ details.more summary { color: var(--muted); font-size: 14px; cursor: pointer; pa
 .flip.open .face.back { visibility: visible; transition: visibility 0s .4s; }
 .flip.open .face.front { visibility: hidden; transition: visibility 0s .4s; }
 @media (prefers-reduced-motion: reduce) { .flip-in { transition: none; } .face.back, .flip.open .face.back, .flip.open .face.front { transition-delay: 0s; } }
+
+/* reattività al tocco */
+button, a, .chip, .tabs button, .flip-in { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:active, .chip:active, a.btn:active { transform: scale(.97); transition: transform .05s; }
+.tabs button:active { transform: scale(.94); }

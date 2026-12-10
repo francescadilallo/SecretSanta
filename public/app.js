@@ -176,7 +176,10 @@ function viewHome() {
 let tab = 'abbinamento';
 async function viewGroupEntry(code) {
   const s = store.get()[code];
-  if (s?.token) return viewGroup(code);
+  if (s?.token) {
+    if (ctx?.code === code) { render(); return viewGroup(code, { soft: true }); } // già visto: mostra subito, aggiorna dopo
+    return viewGroup(code);
+  }
   $app.innerHTML = `<div class="skeleton" style="height:170px"></div><div class="skeleton"></div>`;
   let info;
   try { info = await api('GET', `/api/groups/${code}/public`); }
@@ -203,6 +206,7 @@ async function viewGroupEntry(code) {
     try {
       const r = await api('POST', `/api/groups/${code}/enter`, f);
       store.save(code, { token: r.token, name: r.name, groupName: info.name });
+      resetState();
       tab = 'abbinamento';
       viewGroup(code);
     } catch (err) { document.getElementById('err').textContent = err.message; btn.disabled = false; }
@@ -213,15 +217,24 @@ const fmtDate = (d) => { try { return new Date(d + 'T12:00').toLocaleDateString(
 
 // ---------- gruppo: schermata principale ----------
 let ctx = null; // { code, me, group, members, exclusions }
+const cache = { wishes: {}, giftee: {} }; // ultimo dato noto: si mostra subito e si aggiorna in silenzio
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const resetState = () => { cache.wishes = {}; cache.giftee = {}; ctx = null; };
 let revealed = false;
 
-async function viewGroup(code) {
+async function viewGroup(code, { soft = false } = {}) {
+  // soft = aggiornamento in silenzio: la schermata attuale resta e cambia solo se i dati sono cambiati
+  if (!soft && ctx?.code !== code) { resetState(); $app.innerHTML = `<div class="skeleton" style="height:170px"></div><div class="skeleton"></div>`; }
   try {
     const d = await api('GET', `/api/groups/${code}/me`, null, code);
-    ctx = { code, ...d };
+    const next = { code, ...d };
+    const changed = !same(next, ctx);
+    ctx = next;
     store.save(code, { name: d.me.name, groupName: d.group.name });
+    if (soft && (!changed || document.querySelector('.sheet-bg') || location.pathname.toUpperCase() !== `/G/${code}`)) return;
   } catch (err) {
-    if (err.status === 401) { store.remove(code); toast('Sessione scaduta, rientra con nome e PIN'); return viewGroupEntry(code); }
+    if (err.status === 401) { store.remove(code); resetState(); toast('Sessione scaduta, rientra con nome e PIN'); return viewGroupEntry(code); }
+    if (soft) return;
     $app.innerHTML = `<div class="empty"><span class="emoji">⚠️</span>${esc(err.message)}<p><button id="retry">Riprova</button></p></div>`;
     document.getElementById('retry').onclick = () => viewGroup(code);
     return;
@@ -259,8 +272,8 @@ function render() {
   $app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => {
     tab = b.dataset.tab;
     window.scrollTo(0, 0);
-    // Gruppo e Abbinamento mostrano dati che cambiano (iscritti, sorteggio): ricarica sempre
-    if (tab !== 'lista') viewGroup(ctx.code); else render();
+    render();                              // subito, con i dati che già abbiamo
+    viewGroup(ctx.code, { soft: true });   // poi aggiorna in silenzio (iscritti, sorteggio)
   }));
   ({ abbinamento: paneAbbinamento, lista: paneLista, gruppo: paneGruppo })[tab](document.getElementById('pane'));
 }
@@ -279,11 +292,8 @@ async function paneAbbinamento(el) {
     el.querySelector('[data-go]').onclick = () => { tab = 'lista'; render(); };
     return;
   }
-  el.innerHTML = `<div class="skeleton" style="height:236px"></div><div class="skeleton"></div>`;
-  let g;
-  try { g = await api('GET', `/api/groups/${code}/giftee`, null, code); }
-  catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-
+  let g = cache.giftee[code];
+  const fresh = api('GET', `/api/groups/${code}/giftee`, null, code).then((r) => ({ r }), (e) => ({ e }));
   const wishCard = (w) => `
     <div class="card wish ${w.reserved ? 'reserved' : ''}">
       ${thumb(w)}
@@ -296,68 +306,99 @@ async function paneAbbinamento(el) {
         </div></div>
     </div>`;
 
-  el.innerHTML = `
-    ${group.redrawnAt ? `<div class="notice warn">🔄 Il sorteggio è stato rifatto: l'abbinato di prima non vale più.</div>` : ''}
-    <div class="flip ${revealed ? 'open' : ''}" id="flip"><div class="flip-in" id="reveal">
-      <div class="face front"><div class="tag"><b>Tocca per scoprire</b><span>a chi farai il regalo 🤫</span></div></div>
-      <div class="face back"><div class="emoji">🎁</div><div>Fai il regalo a</div><div class="name">${esc(g.name)}</div><small>Tocca per nascondere</small></div>
-    </div></div>
-    <div class="after-reveal" id="wishes"></div>`;
-
-  const paintWishes = () => {
+  function paintWishes() {
     const box = el.querySelector('#wishes');
     box.innerHTML = `<h2>Desideri di ${esc(g.name)}</h2>${g.wishes.length ? g.wishes.map(wishCard).join('') :
       `<div class="empty"><span class="emoji">🕵️</span>${esc(g.name)} non ha ancora scritto nulla. Riprova più tardi!</div>`}`;
     box.querySelectorAll('[data-reserve]').forEach((b) => b.addEventListener('click', async () => {
       const id = Number(b.dataset.reserve);
-      try {
-        const r = await api('POST', `/api/groups/${code}/wishes/${id}/reserve`, {}, code);
-        g.wishes.find((w) => w.id === id).reserved = r.reserved;
-        paintWishes();
-        if (r.reserved) toast('Segnato come preso ✓');
-      } catch (e) { toast(e.message); }
+      const w = g.wishes.find((x) => x.id === id);
+      w.reserved = !w.reserved;           // subito, senza aspettare il server
+      paintWishes();
+      if (w.reserved) toast('Segnato come preso ✓');
+      try { w.reserved = (await api('POST', `/api/groups/${code}/wishes/${id}/reserve`, {}, code)).reserved; }
+      catch (e) { w.reserved = !w.reserved; toast(e.message); }
+      paintWishes();
     }));
-  };
-  paintWishes();
-  el.querySelector('#reveal').onclick = () => {
-    revealed = !revealed;
-    el.querySelector('#flip').classList.toggle('open', revealed);
-    if (revealed) setTimeout(confetti, 350);
-  };
+  }
+  function show() {
+    el.innerHTML = `
+      ${group.redrawnAt ? `<div class="notice warn">🔄 Il sorteggio è stato rifatto: l'abbinato di prima non vale più.</div>` : ''}
+      <div class="flip ${revealed ? 'open' : ''}" id="flip"><div class="flip-in" id="reveal">
+        <div class="face front"><div class="tag"><b>Tocca per scoprire</b><span>a chi farai il regalo 🤫</span></div></div>
+        <div class="face back"><div class="emoji">🎁</div><div>Fai il regalo a</div><div class="name">${esc(g.name)}</div><small>Tocca per nascondere</small></div>
+      </div></div>
+      <div class="after-reveal" id="wishes"></div>`;
+    paintWishes();
+    el.querySelector('#reveal').onclick = () => {
+      revealed = !revealed;
+      el.querySelector('#flip').classList.toggle('open', revealed);
+      if (revealed) setTimeout(confetti, 350);
+    };
+  }
+
+  if (!g) {
+    el.innerHTML = `<div class="skeleton" style="height:236px"></div><div class="skeleton"></div>`;
+    const x = await fresh;
+    if (x.e) { if (el.isConnected) el.innerHTML = `<div class="empty">${esc(x.e.message)}</div>`; return; }
+    g = cache.giftee[code] = x.r;
+    if (el.isConnected) show();
+    return;
+  }
+  show();                                  // subito l'ultimo dato noto, poi si aggiorna solo se è cambiato
+  const x = await fresh;
+  if (!x.e && !same(x.r, g) && el.isConnected && !document.querySelector('.sheet-bg')) { g = cache.giftee[code] = x.r; show(); }
 }
 
 // ----- tab: la mia lista -----
 async function paneLista(el) {
   const { code } = ctx;
-  el.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div>`;
-  let wishes;
-  try { wishes = await api('GET', `/api/groups/${code}/wishes`, null, code); }
-  catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  let wishes = cache.wishes[code];
+  const fresh = api('GET', `/api/groups/${code}/wishes`, null, code).then((r) => ({ r }), (e) => ({ e }));
+  const reload = async () => {
+    try { wishes = cache.wishes[code] = await api('GET', `/api/groups/${code}/wishes`, null, code); if (el.isConnected) show(); }
+    catch (e) { toast(e.message); }
+  };
+  function show() {
+    el.innerHTML = `
+      <div class="row"><button class="grow" id="add">＋ Aggiungi desiderio</button><button class="ghost" id="ideas">💡 Idee</button></div>
+      <p class="muted" style="margin-top:10px">Solo chi ti pescherà vedrà questa lista. Tu non vedrai mai se qualcuno ha già preso qualcosa.</p>
+      ${wishes.length ? wishes.map((w) => `
+        <div class="card wish">
+          ${thumb(w)}
+          <div class="grow"><div class="t">${esc(w.title)}</div>
+            ${w.price ? `<span class="price">${esc(w.price)}</span>` : ''}<div class="meta">${esc(w.site || '')}</div>
+            ${w.note ? `<div class="meta note">“${esc(w.note)}”</div>` : ''}
+            <div class="actions">
+              ${w.url ? `<a class="btn small ghost" href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">Apri ↗</a>` : ''}
+              <button class="small ghost" data-edit="${w.id}">Modifica</button>
+              <button class="small danger" data-del="${w.id}">Elimina</button>
+            </div></div>
+        </div>`).join('') : `<div class="empty"><span class="emoji">📝</span>Nessun desiderio ancora.<br>Incolla un link da qualsiasi negozio oppure sfoglia le idee regalo.<p><button class="green" id="ideas2">💡 Sfoglia le idee</button></p></div>`}`;
+    el.querySelector('#add').onclick = () => wishSheet(null, reload);
+    el.querySelector('#ideas').onclick = () => ideasSheet(wishes.map((w) => w.title), reload);
+    el.querySelector('#ideas2')?.addEventListener('click', () => ideasSheet([], reload));
+    el.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => wishSheet(wishes.find((w) => w.id === Number(b.dataset.edit)), reload));
+    el.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+      if (!confirm('Eliminare questo desiderio?')) return;
+      const id = Number(b.dataset.del);
+      wishes = cache.wishes[code] = wishes.filter((w) => w.id !== id);   // sparisce subito
+      show();
+      try { await api('DELETE', `/api/groups/${code}/wishes/${id}`, null, code); } catch (e) { toast(e.message); reload(); }
+    });
+  }
 
-  el.innerHTML = `
-    <div class="row"><button class="grow" id="add">＋ Aggiungi desiderio</button><button class="ghost" id="ideas">💡 Idee</button></div>
-    <p class="muted" style="margin-top:10px">Solo chi ti pescherà vedrà questa lista. Tu non vedrai mai se qualcuno ha già preso qualcosa.</p>
-    ${wishes.length ? wishes.map((w) => `
-      <div class="card wish">
-        ${thumb(w)}
-        <div class="grow"><div class="t">${esc(w.title)}</div>
-          ${w.price ? `<span class="price">${esc(w.price)}</span>` : ''}<div class="meta">${esc(w.site || '')}</div>
-          ${w.note ? `<div class="meta note">“${esc(w.note)}”</div>` : ''}
-          <div class="actions">
-            ${w.url ? `<a class="btn small ghost" href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">Apri ↗</a>` : ''}
-            <button class="small ghost" data-edit="${w.id}">Modifica</button>
-            <button class="small danger" data-del="${w.id}">Elimina</button>
-          </div></div>
-      </div>`).join('') : `<div class="empty"><span class="emoji">📝</span>Nessun desiderio ancora.<br>Incolla un link da qualsiasi negozio oppure sfoglia le idee regalo.<p><button class="green" id="ideas2">💡 Sfoglia le idee</button></p></div>`}`;
-  const refresh = () => paneLista(el);
-  el.querySelector('#add').onclick = () => wishSheet(null, refresh);
-  el.querySelector('#ideas').onclick = () => ideasSheet(wishes.map((w) => w.title), refresh);
-  el.querySelector('#ideas2')?.addEventListener('click', () => ideasSheet([], refresh));
-  el.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => wishSheet(wishes.find((w) => w.id === Number(b.dataset.edit)), refresh));
-  el.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
-    if (!confirm('Eliminare questo desiderio?')) return;
-    try { await api('DELETE', `/api/groups/${code}/wishes/${b.dataset.del}`, null, code); refresh(); } catch (e) { toast(e.message); }
-  });
+  if (!wishes) {
+    el.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div>`;
+    const x = await fresh;
+    if (x.e) { if (el.isConnected) el.innerHTML = `<div class="empty">${esc(x.e.message)}</div>`; return; }
+    wishes = cache.wishes[code] = x.r;
+    if (el.isConnected) show();
+    return;
+  }
+  show();                                  // subito l'ultimo dato noto, poi si aggiorna solo se è cambiato
+  const x = await fresh;
+  if (!x.e && !same(x.r, wishes) && el.isConnected && !document.querySelector('.sheet-bg')) { wishes = cache.wishes[code] = x.r; show(); }
 }
 
 
@@ -603,7 +644,7 @@ function paneGruppo(el) {
     if (navigator.share) { try { await navigator.share({ title: group.name, text, url: link }); } catch { /* annullato */ } }
     else { $('#copy').click(); }
   };
-  $('#logout').onclick = () => { if (confirm('Uscire? Potrai rientrare con nome e PIN.')) { store.remove(code); navigate('/'); } };
+  $('#logout').onclick = () => { if (confirm('Uscire? Potrai rientrare con nome e PIN.')) { store.remove(code); resetState(); navigate('/'); } };
   el.querySelectorAll('[data-rm]').forEach((b) => b.onclick = async () => {
     if (!confirm('Rimuovere questa persona?')) return;
     try { await api('DELETE', `/api/groups/${code}/members/${b.dataset.rm}`, null, code); viewGroup(code); } catch (e) { toast(e.message); }
@@ -648,12 +689,12 @@ function paneGruppo(el) {
   $('#undo')?.addEventListener('click', async () => {
     if (!confirm('Annullare il sorteggio? Tutti gli abbinamenti spariscono e dovrai sorteggiare di nuovo. Le prenotazioni "lo prendo io" vengono azzerate.')) return;
     if (!confirm('Sei sicuro? Tutti vedranno un avviso che il sorteggio è stato rifatto.')) return;
-    try { await api('POST', `/api/groups/${code}/reset-draw`, {}, code); revealed = false; viewGroup(code); toast('Sorteggio annullato'); } catch (e) { toast(e.message); }
+    try { await api('POST', `/api/groups/${code}/reset-draw`, {}, code); cache.giftee = {}; revealed = false; viewGroup(code); toast('Sorteggio annullato'); } catch (e) { toast(e.message); }
   });
   $('#delg')?.addEventListener('click', async () => {
     if (!confirm('Eliminare il gruppo per tutti? Non si può annullare.')) return;
     if (prompt('Per confermare scrivi ELIMINA') !== 'ELIMINA') return;
-    try { await api('DELETE', `/api/groups/${code}`, null, code); store.remove(code); navigate('/'); toast('Gruppo eliminato'); } catch (e) { toast(e.message); }
+    try { await api('DELETE', `/api/groups/${code}`, null, code); store.remove(code); resetState(); navigate('/'); toast('Gruppo eliminato'); } catch (e) { toast(e.message); }
   });
   const saveEx = async (list) => {
     try { await api('PUT', `/api/groups/${code}/exclusions`, { pairs: list }, code); ctx.exclusions = list; render(); }
@@ -667,7 +708,7 @@ function paneGruppo(el) {
   el.querySelectorAll('[data-unex]').forEach((b) => b.onclick = () => saveEx(uniq.filter((_, i) => i !== Number(b.dataset.unex))));
   $('#draw')?.addEventListener('click', async () => {
     if (!confirm('Fare il sorteggio adesso? Non si può annullare.')) return;
-    try { await api('POST', `/api/groups/${code}/draw`, {}, code); tab = 'abbinamento'; revealed = false; viewGroup(code); toast('Sorteggio fatto! 🎉'); confetti(); }
+    try { await api('POST', `/api/groups/${code}/draw`, {}, code); cache.giftee = {}; tab = 'abbinamento'; revealed = false; viewGroup(code); toast('Sorteggio fatto! 🎉'); confetti(); }
     catch (e) { $('#err').textContent = e.message; }
   });
 }
@@ -682,5 +723,14 @@ document.addEventListener('visibilitychange', () => {
 });
 
 initSnow();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  let reloaded = false;
+  // nuova versione installata: ricarica una volta sola (se non stai scrivendo in un modulo)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded || document.querySelector('.sheet-bg')) return;
+    reloaded = true; location.reload();
+  });
+}
 route();
