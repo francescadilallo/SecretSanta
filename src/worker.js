@@ -115,20 +115,23 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   };
 
   // Gruppo e sessione in un'unica richiesta al database (una andata e ritorno invece di due)
-  async function authed(req, code) {
+  // `extra(c, th)` può aggiungere altre letture alla stessa richiesta: i risultati tornano in `more`
+  async function authed(req, code, extra) {
     const c = String(code).toUpperCase();
     const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-    const [gr, mr] = await db.batch([
+    const th = token ? await sha(token) : '-';
+    const [gr, mr, ...rest] = await db.batch([
       stmt('SELECT * FROM groups WHERE code = ?', c),
       stmt(`SELECT m.* FROM sessions s JOIN members m ON m.id = s.member_id JOIN groups g ON g.id = m.group_id
-            WHERE s.token_hash = ? AND g.code = ?`, token ? await sha(token) : '-', c),
+            WHERE s.token_hash = ? AND g.code = ?`, th, c),
+      ...(extra ? extra(c, th) : []),
     ]);
     const g = gr.results[0];
     if (!g) throw notFound('Gruppo non trovato');
     if (!token) throw new HttpError(401, 'Accesso richiesto');
     const me = mr.results[0];
     if (!me) throw new HttpError(401, 'Sessione non valida');
-    return { g, me };
+    return { g, me, more: rest.map((r) => r.results) };
   }
   const requireAdmin = (m) => { if (!m.is_admin) throw forbidden("Solo l'organizzatore può farlo"); };
 
@@ -217,22 +220,21 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('GET', '/api/groups/:code/me', async ({ req, params }) => {
-    const { g, me } = await authed(req, params.code);
-    const [mr, cr, er] = await db.batch([
-      stmt('SELECT id, name, is_admin FROM members WHERE group_id = ? ORDER BY created_at, id', g.id),
+    const gid = '(SELECT id FROM groups WHERE code = ?)';
+    const { g, me, more: [members, cr, er] } = await authed(req, params.code, (c) => [
+      stmt(`SELECT id, name, is_admin FROM members WHERE group_id = ${gid} ORDER BY created_at, id`, c),
       // quante idee ha scritto ciascuno (solo il numero, mai il contenuto)
-      stmt('SELECT member_id, COUNT(*) c FROM wishes WHERE member_id IN (SELECT id FROM members WHERE group_id = ?) GROUP BY member_id', g.id),
-      stmt('SELECT a, b FROM exclusions WHERE group_id = ?', g.id),
+      stmt(`SELECT member_id, COUNT(*) c FROM wishes WHERE member_id IN (SELECT id FROM members WHERE group_id = ${gid}) GROUP BY member_id`, c),
+      stmt(`SELECT a, b FROM exclusions WHERE group_id = ${gid}`, c),
     ]);
-    const members = mr.results;
-    const counts = new Map(cr.results.map((r) => [r.member_id, r.c]));
+    const counts = new Map(cr.map((r) => [r.member_id, r.c]));
     const out = {
       group: { code: g.code, name: g.name, budget: g.budget, eventDate: g.event_date, drawn: !!g.drawn, redrawnAt: g.redrawn_at || null, searchEnabled: !!searchKey },
       me: { id: me.id, name: me.name, isAdmin: !!me.is_admin, pinReset: !!me.pin_reset },
       members: members.map((m) => ({ id: m.id, name: m.name, isAdmin: !!m.is_admin, wishes: counts.get(m.id) || 0 })),
       hasGiftee: me.gives_to != null,
     };
-    if (me.is_admin) out.exclusions = er.results.map((e) => [e.a, e.b]);
+    if (me.is_admin) out.exclusions = er.map((e) => [e.a, e.b]);
     return out;
   });
 
@@ -345,12 +347,13 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('GET', '/api/groups/:code/giftee', async ({ req, params }) => {
-    const { g, me } = await authed(req, params.code);
-    if (!g.drawn || me.gives_to == null) throw bad('Il sorteggio non è ancora stato fatto');
-    const giftee = await first('SELECT id, name FROM members WHERE id = ?', me.gives_to);
-    const wishes = (await all('SELECT * FROM wishes WHERE member_id = ? ORDER BY created_at, id', giftee.id))
-      .map((w) => ({ ...wishOut(w), reserved: !!w.reserved }));
-    return { name: giftee.name, wishes };
+    const target = '(SELECT m.gives_to FROM sessions s JOIN members m ON m.id = s.member_id WHERE s.token_hash = ?)';
+    const { g, me, more: [gi, ws] } = await authed(req, params.code, (c, th) => [
+      stmt(`SELECT id, name FROM members WHERE id = ${target}`, th),
+      stmt(`SELECT * FROM wishes WHERE member_id = ${target} ORDER BY created_at, id`, th),
+    ]);
+    if (!g.drawn || me.gives_to == null || !gi[0]) throw bad('Il sorteggio non è ancora stato fatto');
+    return { name: gi[0].name, wishes: ws.map((w) => ({ ...wishOut(w), reserved: !!w.reserved })) };
   });
 
   route('POST', '/api/groups/:code/wishes/:id/reserve', async ({ req, params }) => {
@@ -362,9 +365,11 @@ function makeApi(db, { allowPrivatePreview = false, searchKey = '', searchFetch 
   });
 
   route('GET', '/api/groups/:code/wishes', async ({ req, params }) => {
-    const { g, me } = await authed(req, params.code);
+    const { more: [ws] } = await authed(req, params.code, (c, th) => [
+      stmt('SELECT * FROM wishes WHERE member_id = (SELECT member_id FROM sessions WHERE token_hash = ?) ORDER BY created_at, id', th),
+    ]);
     // il proprietario non vede mai lo stato "già preso"
-    return (await all('SELECT * FROM wishes WHERE member_id = ? ORDER BY created_at, id', me.id)).map(wishOut);
+    return ws.map(wishOut);
   });
 
   route('POST', '/api/groups/:code/wishes', async ({ req, params, body }) => {
